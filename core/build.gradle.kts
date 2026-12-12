@@ -20,7 +20,6 @@ dependencies {
     api(libs.coroutines.core)
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
-    testImplementation(libs.junit)
     testImplementation(libs.kotlin.test.junit)
     testImplementation(libs.coroutines.test)
 }

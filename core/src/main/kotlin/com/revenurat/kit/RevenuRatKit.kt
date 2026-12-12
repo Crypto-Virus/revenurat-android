@@ -24,7 +24,6 @@ private const val QUEUE = "revenurat.queue"
 private const val CACHE = "revenurat.cache"
 private const val REPORTED = "revenurat.reported"
 private const val REFUSED = "revenurat.refused"
-private const val PLAY = "play_store"
 private const val KEPT_KEYS = 500
 private const val GRACE_MS = 3 * 24 * 3_600_000L
 private const val REFRESH_AFTER_MS = 5 * 60_000L
@@ -141,11 +140,9 @@ class RevenuRatKit internal constructor(
     suspend fun getProducts(): ProductsResult = withContext(confined) {
         val answered = fetchStore()
         val list = config.products.mapNotNull { storeProducts[it.id]?.toProduct(it) ?: it.fallbackProduct() }
-        val fromStore = list.count { it.fromStore }
         val source = when {
-            fromStore == config.products.size -> ProductsSource.STORE
-            fromStore < list.size -> ProductsSource.FALLBACK
-            fromStore == 0 -> ProductsSource.NONE
+            list.any { !it.fromStore } -> ProductsSource.FALLBACK
+            list.isEmpty() && config.products.isNotEmpty() -> ProductsSource.NONE
             else -> ProductsSource.STORE
         }
         val error = if (answered) null else KitError.STORE_UNAVAILABLE
@@ -185,7 +182,7 @@ class RevenuRatKit internal constructor(
 
     suspend fun manageSubscriptions(): Boolean = withContext(confined) {
         val store = store ?: return@withContext false
-        val active = storePurchases.firstOrNull { it.state == PurchaseState.PURCHASED && products[it.productId]?.type == ProductType.AUTO_RENEWABLE }
+        val active = storePurchases.firstOrNull { it.state == PurchaseState.PURCHASED && isSubscription(it.productId) }
         store.openSubscriptions(active?.productId).also { if (it) refreshOnForeground = true }
     }
 
@@ -261,14 +258,14 @@ class RevenuRatKit internal constructor(
             val product = storeProducts[productId] ?: return PurchaseResult.Failed(KitError.PRODUCT_UNAVAILABLE)
             val subscription = config.type == ProductType.AUTO_RENEWABLE
             // Play would change that plan and RevenuRat answer 409 after charging.
-            if (subscription && ownedElsewhere.any { products[it]?.type == ProductType.AUTO_RENEWABLE }) return PurchaseResult.OwnedElsewhere
+            if (subscription && ownedElsewhere.any(::isSubscription)) return PurchaseResult.OwnedElsewhere
             val offer = product.chooseOffer(offerId) ?: return PurchaseResult.Failed(KitError.PRODUCT_UNAVAILABLE)
             // Another of this app's subscriptions on this Play account is replaced, else Play bills both.
             val replacing = if (!subscription) null else store.purchases()?.firstOrNull {
-                it.state == PurchaseState.PURCHASED && it.productId != productId && products[it.productId]?.type == ProductType.AUTO_RENEWABLE
+                it.state == PurchaseState.PURCHASED && it.productId != productId && isSubscription(it.productId)
             }
-            // The same guard from the stamp, which needs no restore (it may have failed or not run yet):
-            // another account's plan is replaced only once RevenuRat shows this account holds it (moved here).
+            // The same guard from the stamp, for when no restore told (failed, not run yet): another
+            // account's plan is replaced only once RevenuRat shows it moved here.
             if (api != null && replacing?.stamp != null && replacing.stamp != account &&
                 _state.value.entitlements.values.none { it.active && it.productId == replacing.productId }
             ) {
@@ -332,9 +329,7 @@ class RevenuRatKit internal constructor(
             }
             waiting.update.complete(update) // purchase() delivers its own transaction
         }
-        val delivered = update.purchases.filter {
-            it.state == PurchaseState.PURCHASED && it.productId in products && it.productId != waiting?.productId
-        }
+        val delivered = update.purchases.filter { it.owned && it.productId != waiting?.productId }
         if (api == null) {
             for (p in delivered) deliver(p, Via.LISTENER)
             return
@@ -361,11 +356,13 @@ class RevenuRatKit internal constructor(
     // region Queue
 
     /** Play lists it unconsumed or unacknowledged and RevenuRat hasn't settled it (Play's copy lags its acknowledge). */
-    private fun unfinished(p: StorePurchase): Boolean {
-        val type = products[p.productId]?.type ?: return false
-        if (p.state != PurchaseState.PURCHASED || p.token in refused) return false
-        return type == ProductType.CONSUMABLE || !p.acknowledged && p.token !in reported
-    }
+    private fun unfinished(p: StorePurchase): Boolean = p.owned && p.token !in refused &&
+        (products.getValue(p.productId).type == ProductType.CONSUMABLE || !p.acknowledged && p.token !in reported)
+
+    /** A purchased row of one of this app's configured products. */
+    private val StorePurchase.owned get() = state == PurchaseState.PURCHASED && productId in products
+
+    private fun isSubscription(productId: String) = products[productId]?.type == ProductType.AUTO_RENEWABLE
 
     /** Written before the first submit. False when the token was already queued. */
     private suspend fun enqueue(p: StorePurchase, offer: String = "none"): Boolean {
@@ -424,9 +421,8 @@ class RevenuRatKit internal constructor(
                 val answer = submission.answer
                 // The answer first, so dropping the provisional grant can't flicker the state.
                 apply(account, seq, answer)
-                // Finish only now. Play: consume a consumable; RevenuRat acknowledged the rest server-side.
-                // Done too when Play no longer lists it (a consume whose answer was lost) or in the stub, which
-                // can't consume: Play's listing brings it back to be consumed (§5 backup).
+                // Finish only now: consume a consumable (RevenuRat acknowledged the rest). Also done when Play no
+                // longer lists it (a lost consume answer) or in the stub, which can't consume: Play lists it again (§5).
                 if (entry.type != ProductType.CONSUMABLE || store == null || store.consume(token) ||
                     store.purchases()?.none { it.token == token } == true
                 ) {
@@ -495,13 +491,11 @@ class RevenuRatKit internal constructor(
 
     private suspend fun restoreFlow(mode: RestoreMode): RestoreResult {
         restoring++
-        val result = try {
+        return try {
             restoreOnce(mode)
         } finally {
             restoring--
-        }
-        trackRestore(mode, result)
-        return result
+        }.also { trackRestore(mode, it) }
     }
 
     private suspend fun restoreOnce(mode: RestoreMode): RestoreResult {
@@ -515,15 +509,15 @@ class RevenuRatKit internal constructor(
         if (api == null) {
             finishBacklog(rows)
             deviceApply(rows)
-            val owned = rows.filter { it.state == PurchaseState.PURCHASED && it.productId in products }
-            return RestoreResult.Ok(owned.map { RestoreItem(it.productId, RestoreOutcome.REFRESHED) }, _state.value.entitlements)
+            val items = rows.filter { it.owned }.map { RestoreItem(it.productId, RestoreOutcome.REFRESHED) }
+            return RestoreResult.Ok(items, _state.value.entitlements)
         }
         val account = account ?: return RestoreResult.Failed(KitError.NO_ACCOUNT)
         // Unfinished purchases go through the queue, never through restore.
         if (rows.filter(::unfinished).map { enqueue(it) }.any { it }) flush()
         val proofs = rows
-            .filter { it.state == PurchaseState.PURCHASED && it.productId in products && queue.none { q -> q.token == it.token } }
-            .groupBy { products.getValue(it.productId).type == ProductType.AUTO_RENEWABLE }.values
+            .filter { it.owned && queue.none { q -> q.token == it.token } }
+            .groupBy { isSubscription(it.productId) }.values
             .flatMap { list -> list.sortedByDescending { it.purchaseTime }.take(100) }
         val seq = ++requestSeq
         val answer = if (proofs.isEmpty()) api.subscriber(account) else api.restore(account, mode, proofs)
@@ -594,7 +588,7 @@ class RevenuRatKit internal constructor(
     }
 
     private suspend fun finishBacklog(rows: List<StorePurchase>) {
-        for (p in rows) if (p.state == PurchaseState.PURCHASED && p.productId in products && !p.acknowledged) finishOnDevice(p, Via.QUEUE)
+        for (p in rows) if (p.owned && !p.acknowledged) finishOnDevice(p, Via.QUEUE)
     }
 
     private suspend fun deviceRefresh() {

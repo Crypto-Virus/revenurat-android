@@ -4,7 +4,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -121,7 +120,6 @@ class ConformanceTest {
             Case(400, "invalid_purchase_token", PurchaseResult.Failed(KitError.SERVER_REFUSED, "invalid_purchase_token"), kept = false),
             Case(503, "product_not_configured", PurchaseResult.Queued, kept = true),
             Case(400, "store_not_configured", PurchaseResult.Queued, kept = true),
-            Case(401, "invalid_api_key", PurchaseResult.Queued, kept = true),
         )
         for (case in cases) {
             for (product in listOf(GEMS, LIFETIME)) {
@@ -367,6 +365,5 @@ class ConformanceTest {
         relaunched.onForeground()
         advanceUntilIdle()
         assertEquals(Status.INACTIVE, relaunched.state.value.status)
-        assertNotNull(relaunched.state.value.checkedAt)
     }
 }

@@ -9,9 +9,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -63,7 +65,6 @@ internal class Answer(
     val environment: String? = null,
     val purchase: OneTimePurchase? = null,
     val results: List<WireResult> = emptyList(),
-    val status: String? = null,
 )
 
 @Serializable
@@ -96,14 +97,12 @@ internal class RevenuRatApi(baseUrl: String, private val apiKey: String, private
     private val base = baseUrl.trimEnd('/')
 
     suspend fun receipt(account: String, productId: String, token: String): Submission {
-        val body = JsonObject(
-            mapOf(
-                "app_user_id" to JsonPrimitive(account),
-                "store" to JsonPrimitive("play_store"),
-                "product_id" to JsonPrimitive(productId),
-                "purchase_token" to JsonPrimitive(token),
-            ),
-        )
+        val body = buildJsonObject {
+            put("app_user_id", account)
+            put("store", PLAY)
+            put("product_id", productId)
+            put("purchase_token", token)
+        }
         val response = try {
             send("POST", "/v1/receipts", body)
         } catch (e: IOException) {
@@ -120,17 +119,16 @@ internal class RevenuRatApi(baseUrl: String, private val apiKey: String, private
 
     /** Null = RevenuRat gave no usable answer. */
     suspend fun restore(account: String, mode: RestoreMode, proofs: List<StorePurchase>): Answer? {
-        val body = JsonObject(
-            mapOf(
-                "mode" to JsonPrimitive(mode.name.lowercase()),
-                "signed_transactions" to JsonArray(emptyList()),
-                "play_purchases" to JsonArray(
-                    proofs.map {
-                        JsonObject(mapOf("product_id" to JsonPrimitive(it.productId), "purchase_token" to JsonPrimitive(it.token)))
-                    },
-                ),
-            ),
-        )
+        val body = buildJsonObject {
+            put("mode", mode.wire)
+            putJsonArray("signed_transactions") {}
+            putJsonArray("play_purchases") {
+                for (p in proofs) addJsonObject {
+                    put("product_id", p.productId)
+                    put("purchase_token", p.token)
+                }
+            }
+        }
         return answer("POST", "/v1/subscribers/$account/restore", body)
     }
 
@@ -154,6 +152,8 @@ internal class RevenuRatApi(baseUrl: String, private val apiKey: String, private
 
     private fun decode(response: HttpResponse): Answer? = runCatching { WIRE.decodeFromString<Answer>(response.body) }.getOrNull()
 }
+
+internal const val PLAY = "play_store"
 
 internal val WIRE = Json {
     ignoreUnknownKeys = true
