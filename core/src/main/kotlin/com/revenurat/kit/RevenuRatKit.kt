@@ -325,7 +325,7 @@ class RevenuRatKit internal constructor(
             this.waiting = null
             // Queued here, in the kit's scope: a purchase() caller cancelled right now can't drop a paid purchase.
             if (api != null) {
-                for (p in update.purchases) if (p.productId == waiting.productId && p.state == PurchaseState.PURCHASED) enqueue(p, waiting.offer)
+                for (p in update.purchases) if (p.owned && p.productId == waiting.productId) enqueue(p, waiting.offer)
             }
             waiting.update.complete(update) // purchase() delivers its own transaction
         }
@@ -507,8 +507,7 @@ class RevenuRatKit internal constructor(
         }
         storePurchases = rows
         if (api == null) {
-            finishBacklog(rows)
-            deviceApply(rows)
+            deviceSync(rows)
             val items = rows.filter { it.owned }.map { RestoreItem(it.productId, RestoreOutcome.REFRESHED) }
             return RestoreResult.Ok(items, _state.value.entitlements)
         }
@@ -587,15 +586,15 @@ class RevenuRatKit internal constructor(
         report(p.productId, p.token, products[p.productId]?.type, null, null, offer, via)
     }
 
-    private suspend fun finishBacklog(rows: List<StorePurchase>) {
-        for (p in rows) if (p.owned && !p.acknowledged) finishOnDevice(p, Via.QUEUE)
-    }
-
     private suspend fun deviceRefresh() {
         val store = store ?: return publish()
         fetchStore()
-        val rows = store.purchases() ?: return publish()
-        finishBacklog(rows)
+        deviceSync(store.purchases() ?: return publish())
+    }
+
+    /** Finishes what an earlier run left unacknowledged, then applies Play's rows. */
+    private suspend fun deviceSync(rows: List<StorePurchase>) {
+        for (p in rows) if (p.owned && !p.acknowledged) finishOnDevice(p, Via.QUEUE)
         deviceApply(rows)
     }
 

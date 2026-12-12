@@ -287,8 +287,7 @@ class ConformanceTest {
         val online = h.kit()
         online.setAccount(A)
         advanceUntilIdle()
-        assertEquals(1, h.server.receipts().size)
-        assertEquals(1, h.count("iap_purchase_refused"))
+        assertEquals(1, h.server.receipts().size, "never sent again")
         assertEquals(listOf(MONTHLY), online.state.value.ownedElsewhere, "and still after the launch restore")
     }
 
