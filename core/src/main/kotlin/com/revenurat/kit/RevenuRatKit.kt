@@ -340,13 +340,14 @@ class RevenuRatKit internal constructor(
         return p.state == PurchaseState.PURCHASED && (type == ProductType.CONSUMABLE || !p.acknowledged)
     }
 
-    /** Written before the first submit. */
-    private suspend fun enqueue(p: StorePurchase, offer: String = "none") {
-        if (queue.any { it.token == p.token }) return
+    /** Written before the first submit. False when the token was already queued. */
+    private suspend fun enqueue(p: StorePurchase, offer: String = "none"): Boolean {
+        if (queue.any { it.token == p.token }) return false
         val entry = QueueEntry(p.token, p.productId, products.getValue(p.productId).type, p.stamp ?: account, clock(), offer = offer)
         queue = queue + entry
         publish() // provisional grant
         save(QUEUE, queue)
+        return true
     }
 
     private suspend fun flush() {
@@ -471,7 +472,7 @@ class RevenuRatKit internal constructor(
         }
         val account = account ?: return RestoreResult.Failed(KitError.NO_ACCOUNT)
         // Unfinished purchases go through the queue, never through restore.
-        rows.filter(::unfinished).forEach { enqueue(it) }
+        if (rows.filter(::unfinished).map { enqueue(it) }.any { it }) flush()
         val proofs = rows
             .filter { it.state == PurchaseState.PURCHASED && it.productId in products && queue.none { q -> q.token == it.token } }
             .groupBy { products.getValue(it.productId).type == ProductType.AUTO_RENEWABLE }.values
