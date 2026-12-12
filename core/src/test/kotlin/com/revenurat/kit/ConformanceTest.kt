@@ -175,15 +175,22 @@ class ConformanceTest {
         assertEquals(Status.INACTIVE, kit.state.value.status, "A's purchase never shows for B")
     }
 
-    /** §13.7 */
+    /** §13.7, and §4.1's guard when the restore couldn't tell (RevenuRat unreachable): the stamp decides. */
     @Test
     fun aSubscriptionOwnedElsewhereMovesOnAnExplicitRestoreThenCoolsDown() = runTest {
         val h = Harness(this)
         val token = h.store.buy(MONTHLY, stamp = A, acknowledged = true).token
         h.server.record(token, A, MONTHLY)
+        h.server.down = true
         val kit = h.kit()
         kit.setAccount(B)
         advanceUntilIdle()
+        // B's restore failed, so nothing says A owns it, but A's stamp does: no sheet that would replace A's plan.
+        assertEquals(PurchaseResult.OwnedElsewhere, kit.purchase(YEARLY))
+        assertTrue(h.store.launches.isEmpty())
+
+        h.server.down = false
+        assertIs<RestoreResult.Ok>(kit.restore(RestoreMode.AUTO))
         assertEquals(listOf(MONTHLY), kit.state.value.ownedElsewhere)
         assertEquals(Status.INACTIVE, kit.state.value.status)
         // Buying another plan would make Play change A's subscription and RevenuRat refuse after the charge.
@@ -202,15 +209,29 @@ class ConformanceTest {
         assertEquals(RestoreOutcome.COOLDOWN, back.items.single().outcome)
         assertEquals("2027-01-11T00:00:00Z", back.items.single().cooldownUntil)
         assertEquals(Status.INACTIVE, kit.state.value.status)
+
+        // Moved to B with A's stamp still on it: B may change that plan.
+        kit.setAccount(B)
+        advanceUntilIdle()
+        assertIs<PurchaseResult.Purchased>(kit.purchase(YEARLY))
+        assertEquals(token, h.store.launches.single().replacing?.token)
     }
 
-    /** §13.8 */
+    /** §13.8, and the limits of a provisional grant. */
     @Test
     fun offlineTheCacheHoldsUntilExpiryPlusThreeDaysAndOnlyThisAccountsStorePurchasesGrant() = runTest {
         val h = Harness(this)
         h.server.record("paid", A, MONTHLY)
         h.kit().setAccount(A)
         advanceUntilIdle()
+
+        // Play failing at launch (disabled, updating) doesn't skip the launch refresh from RevenuRat.
+        h.store.online = false
+        val playDown = h.kit()
+        playDown.setAccount(A)
+        advanceUntilIdle()
+        assertEquals(StateSource.REVENURAT, playDown.state.value.source)
+        h.store.online = true
 
         h.server.down = true
         h.store.buy(YEARLY, stamp = B, acknowledged = true) // someone else's subscription on this Play account
@@ -233,6 +254,64 @@ class ConformanceTest {
         advanceUntilIdle()
         assertEquals(StateSource.STORE, relaunched.state.value.source)
         assertEquals(Status.ACTIVE, relaunched.state.value.status)
+
+        // RevenuRat's host stays blocked: a queued purchase grants until Play refunds it, unacknowledged, on day 3.
+        h.store.owned.clear()
+        assertEquals(PurchaseResult.Queued, relaunched.purchase(LIFETIME))
+        assertEquals(Status.ACTIVE, relaunched.state.value.status)
+        h.now += 3 * DAY
+        h.store.owned.clear()
+        val refunded = h.kit()
+        refunded.setAccount(A)
+        advanceUntilIdle()
+        assertEquals(Status.INACTIVE, refunded.state.value.status)
+        assertTrue(h.queue!!.contains(LIFETIME), "the entry itself is never dropped")
+    }
+
+    /** §9: Play lists a refused purchase unacknowledged until its refund; no launch queues, sends or grants it again. */
+    @Test
+    fun aRefusedPurchaseStaysRefusedAcrossLaunches() = runTest {
+        val h = Harness(this)
+        h.server.record("token-1", B, MONTHLY) // the token is B's: 409
+        val kit = h.kit()
+        kit.setAccount(A)
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.OwnedElsewhere, kit.purchase(MONTHLY))
+        assertEquals(listOf(MONTHLY), kit.state.value.ownedElsewhere, "Use it here")
+
+        h.server.down = true
+        val offline = h.kit()
+        offline.setAccount(A)
+        advanceUntilIdle()
+        assertEquals(Status.INACTIVE, offline.state.value.status, "neither a queued nor a store grant")
+
+        h.server.down = false
+        val online = h.kit()
+        online.setAccount(A)
+        advanceUntilIdle()
+        assertEquals(1, h.server.receipts().size)
+        assertEquals(1, h.count("iap_purchase_refused"))
+        assertEquals(listOf(MONTHLY), online.state.value.ownedElsewhere, "and still after the launch restore")
+    }
+
+    /** A consumable never gets stuck unconsumed: Play's "already owned" sends this account's own, a lost consume answer still finishes. */
+    @Test
+    fun gemsPlaySaysAreAlreadyOwnedAreSentAndALostConsumeAnswerStillFinishes() = runTest {
+        val h = Harness(this)
+        val kit = h.kit()
+        kit.setAccount(A)
+        advanceUntilIdle()
+        h.server.down = true
+        assertEquals(PurchaseResult.Queued, kit.purchase(GEMS))
+
+        h.server.down = false
+        assertIs<PurchaseResult.Purchased>(kit.purchase(GEMS), "not owned_elsewhere")
+        assertEquals(listOf("token-1"), h.store.consumed)
+        assertEquals("[]", h.queue)
+
+        h.store.consumeAnswerLost = true
+        assertIs<PurchaseResult.Purchased>(kit.purchase(GEMS))
+        assertEquals("[]", h.queue, "Play no longer lists it: consumed")
     }
 
     /** §4.2: the stamp, the offer (requested, else trial, else discount, else base) and the plan change. */
@@ -269,6 +348,7 @@ class ConformanceTest {
         val h = Harness(this)
         val products = PRODUCTS.filter { it.type != ProductType.CONSUMABLE }
         val kit = h.kit(Verification.NONE, products)
+        kit.setAccount(A)
         advanceUntilIdle()
         assertIs<PurchaseResult.Purchased>(kit.purchase(MONTHLY))
         assertEquals(listOf("token-1"), h.store.acknowledged)
@@ -278,6 +358,8 @@ class ConformanceTest {
         h.store.owned.clear() // Play's stale offline copy reads lapsed
         h.store.catalogOnline = false
         val relaunched = h.kit(Verification.NONE, products)
+        advanceUntilIdle()
+        relaunched.setAccount(A) // the app's sign-in loads after launch
         advanceUntilIdle()
         assertEquals(Status.ACTIVE, relaunched.state.value.status)
 

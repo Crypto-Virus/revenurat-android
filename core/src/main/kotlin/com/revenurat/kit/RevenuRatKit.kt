@@ -23,8 +23,9 @@ import kotlinx.serialization.Serializable
 private const val QUEUE = "revenurat.queue"
 private const val CACHE = "revenurat.cache"
 private const val REPORTED = "revenurat.reported"
+private const val REFUSED = "revenurat.refused"
 private const val PLAY = "play_store"
-private const val REPORTED_KEYS = 500
+private const val KEPT_KEYS = 500
 private const val GRACE_MS = 3 * 24 * 3_600_000L
 private const val REFRESH_AFTER_MS = 5 * 60_000L
 private val RETRY_DELAYS = longArrayOf(0, 600, 2_400, 6_000)
@@ -52,7 +53,7 @@ internal data class CacheSlot(val accountId: String?, val entitlements: Map<Stri
 
 private class Base(val entitlements: Map<String, Entitlement>, val source: StateSource, val at: Long)
 
-private class Waiting(val productId: String) {
+private class Waiting(val productId: String, val offer: String) {
     val update = CompletableDeferred<StoreUpdate>()
 }
 
@@ -108,6 +109,8 @@ class RevenuRatKit internal constructor(
     private var cache: CacheSlot? = null
     private var queue = listOf<QueueEntry>()
     private var reported = ArrayDeque<String>()
+    /** Tokens RevenuRat definitively refused: Play still lists them unacknowledged until it refunds (3 days). */
+    private var refused = ArrayDeque<String>()
     private var storeProducts = mapOf<String, StoreProduct>()
     private var storePurchases = listOf<StorePurchase>()
     private var ownedElsewhere = listOf<String>()
@@ -197,6 +200,7 @@ class RevenuRatKit internal constructor(
         cache = load(CACHE)
         queue = load<List<QueueEntry>>(QUEUE).orEmpty()
         reported = ArrayDeque(load<List<String>>(REPORTED).orEmpty())
+        refused = ArrayDeque(load<List<String>>(REFUSED).orEmpty())
         if (api == null && cache?.accountId == null) adoptCache(null)
         loaded.complete(Unit)
         publish()
@@ -263,13 +267,21 @@ class RevenuRatKit internal constructor(
             val replacing = if (!subscription) null else store.purchases()?.firstOrNull {
                 it.state == PurchaseState.PURCHASED && it.productId != productId && products[it.productId]?.type == ProductType.AUTO_RENEWABLE
             }
+            // The same guard from the stamp, which needs no restore (it may have failed or not run yet):
+            // another account's plan is replaced only once RevenuRat shows this account holds it (moved here).
+            if (api != null && replacing?.stamp != null && replacing.stamp != account &&
+                _state.value.entitlements.values.none { it.active && it.productId == replacing.productId }
+            ) {
+                markOwnedElsewhere(replacing.productId)
+                return PurchaseResult.OwnedElsewhere
+            }
             val offerKind = if (subscription) offer.kind.wire else "none"
             val price = product.regularPhase
             track(
                 "iap_purchase_started", "product_id" to productId, "product_type" to config.type.wire, "offer" to offerKind,
                 "price" to price?.priceMicros?.div(1_000_000.0), "currency" to price?.currency,
             )
-            val sheet = Waiting(productId).also { waiting = it }
+            val sheet = Waiting(productId, offerKind).also { waiting = it }
             val opened = store.launch(LaunchRequest(productId, offer.token, account, replacing))
             val update = if (opened.code == StoreCode.OK) sheet.update.await() else StoreUpdate(opened, emptyList())
             return outcome(productId, update, offerKind)
@@ -293,6 +305,9 @@ class RevenuRatKit internal constructor(
             }
             StoreCode.USER_CANCELED -> PurchaseResult.Cancelled.also { track("iap_purchase_cancelled", "product_id" to productId) }
             StoreCode.ITEM_ALREADY_OWNED -> {
+                // This account's own unfinished purchase (gems RevenuRat hasn't recorded, a failed consume): send it now.
+                val own = if (api == null) null else store?.purchases()?.firstOrNull { it.productId == productId && it.stamp == account && unfinished(it) }
+                if (own != null) return deliver(own, Via.QUEUE)
                 restoreFlow(RestoreMode.AUTO)
                 val granted = _state.value.entitlements.values.firstOrNull { it.active && it.productId == productId }
                 if (granted == null) PurchaseResult.OwnedElsewhere
@@ -311,6 +326,10 @@ class RevenuRatKit internal constructor(
         }
         if (waiting != null) {
             this.waiting = null
+            // Queued here, in the kit's scope: a purchase() caller cancelled right now can't drop a paid purchase.
+            if (api != null) {
+                for (p in update.purchases) if (p.productId == waiting.productId && p.state == PurchaseState.PURCHASED) enqueue(p, waiting.offer)
+            }
             waiting.update.complete(update) // purchase() delivers its own transaction
         }
         val delivered = update.purchases.filter {
@@ -341,9 +360,11 @@ class RevenuRatKit internal constructor(
 
     // region Queue
 
+    /** Play lists it unconsumed or unacknowledged and RevenuRat hasn't settled it (Play's copy lags its acknowledge). */
     private fun unfinished(p: StorePurchase): Boolean {
         val type = products[p.productId]?.type ?: return false
-        return p.state == PurchaseState.PURCHASED && (type == ProductType.CONSUMABLE || !p.acknowledged)
+        if (p.state != PurchaseState.PURCHASED || p.token in refused) return false
+        return type == ProductType.CONSUMABLE || !p.acknowledged && p.token !in reported
     }
 
     /** Written before the first submit. False when the token was already queued. */
@@ -404,13 +425,22 @@ class RevenuRatKit internal constructor(
                 // The answer first, so dropping the provisional grant can't flicker the state.
                 apply(account, seq, answer)
                 // Finish only now. Play: consume a consumable; RevenuRat acknowledged the rest server-side.
-                if (entry.type != ProductType.CONSUMABLE || store?.consume(token) == true) remove(token)
+                // Done too when Play no longer lists it (a consume whose answer was lost) or in the stub, which
+                // can't consume: Play's listing brings it back to be consumed (§5 backup).
+                if (entry.type != ProductType.CONSUMABLE || store == null || store.consume(token) ||
+                    store.purchases()?.none { it.token == token } == true
+                ) {
+                    remove(token)
+                }
                 report(entry.productId, token, entry.type, answer.environment, answer.purchase, entry.offer, via)
                 PurchaseResult.Purchased(answer.entitlements, answer.purchase, answer.environment)
             }
             Submission.Pending -> PurchaseResult.Pending
             is Submission.Refused -> {
-                // Nothing to finish: Play refunds an unacknowledged purchase after 3 days.
+                // Nothing to finish: Play refunds an unacknowledged purchase after 3 days. Until then it still
+                // lists it: remembered, so launches and restores don't queue (and grant) it again.
+                keep(refused, REFUSED, token)
+                if (submission.status == 409 && account == this.account) markOwnedElsewhere(entry.productId)
                 remove(token)
                 track("iap_purchase_refused", "product_id" to entry.productId, "code" to submission.code)
                 if (submission.status == 409) PurchaseResult.OwnedElsewhere
@@ -442,9 +472,7 @@ class RevenuRatKit internal constructor(
         productId: String, token: String, type: ProductType?, environment: String?, purchase: OneTimePurchase?, offer: String, via: Via,
     ) {
         if (token in reported) return
-        reported.addLast(token)
-        while (reported.size > REPORTED_KEYS) reported.removeFirst()
-        save(REPORTED, reported.toList())
+        keep(reported, REPORTED, token)
         _purchases.tryEmit(PurchaseEvent(productId, type, environment, purchase, via))
         val price = storeProducts[productId]?.regularPhase
         track(
@@ -452,6 +480,13 @@ class RevenuRatKit internal constructor(
             "environment" to environment, "price" to price?.priceMicros?.div(1_000_000.0), "currency" to price?.currency,
             "offer" to offer, "via" to via.wire,
         )
+    }
+
+    /** The last [KEPT_KEYS] tokens, durable. */
+    private suspend fun keep(keys: ArrayDeque<String>, key: String, token: String) {
+        keys.addLast(token)
+        while (keys.size > KEPT_KEYS) keys.removeFirst()
+        save(key, keys.toList())
     }
 
     // endregion
@@ -470,7 +505,12 @@ class RevenuRatKit internal constructor(
     }
 
     private suspend fun restoreOnce(mode: RestoreMode): RestoreResult {
-        val rows = if (store == null) emptyList() else store.purchases() ?: return RestoreResult.Failed(KitError.STORE_UNAVAILABLE)
+        val rows = if (store == null) emptyList() else store.purchases()
+        if (rows == null) {
+            // Still the launch refresh: Play failing (disabled, updating) mustn't hide what RevenuRat knows.
+            if (api != null) account?.let { refresh(it) }
+            return RestoreResult.Failed(KitError.STORE_UNAVAILABLE)
+        }
         storePurchases = rows
         if (api == null) {
             finishBacklog(rows)
@@ -501,6 +541,12 @@ class RevenuRatKit internal constructor(
         return RestoreResult.Ok(items, answer.entitlements)
     }
 
+    /** Shows "Use it here" for an `owned_elsewhere` answer, until the next restore replaces the list. */
+    private fun markOwnedElsewhere(productId: String) {
+        ownedElsewhere = (ownedElsewhere + productId).distinct()
+        publish()
+    }
+
     private suspend fun foreground() {
         started.await()
         fetchedThisForeground = false
@@ -510,10 +556,14 @@ class RevenuRatKit internal constructor(
         val stale = !fresh || clock() - (base?.at ?: 0) > REFRESH_AFTER_MS
         if (account != null && !busy && restoring == 0 && (stale || refreshOnForeground)) {
             refreshOnForeground = false
-            val seq = ++requestSeq
-            api.subscriber(account)?.let { apply(account, seq, it) } ?: unreachable(account)
+            refresh(account)
         }
         publish() // grace windows move with the clock
+    }
+
+    private suspend fun refresh(account: String) {
+        val seq = ++requestSeq
+        api!!.subscriber(account)?.let { apply(account, seq, it) } ?: unreachable(account)
     }
 
     /** RevenuRat's answer is the state, applied in request-start order and only for the account it was asked for. */
@@ -570,7 +620,11 @@ class RevenuRatKit internal constructor(
         base = Base(entitlements, StateSource.STORE, clock())
         fresh = true
         publish()
-        cache = CacheSlot(account, entitlements, clock()).also { save(CACHE, it) }
+        // Nor does a stale answer replace another account's slot: that account's setAccount may land after launch.
+        val slot = cache
+        if (fetchedThisForeground || slot == null || slot.accountId == account) {
+            cache = CacheSlot(account, entitlements, clock()).also { save(CACHE, it) }
+        }
     }
 
     // endregion
@@ -600,11 +654,14 @@ class RevenuRatKit internal constructor(
             // RevenuRat unreachable: the store's purchases stamped for this account add; nobody else's ever do.
             if (!fresh) {
                 for (p in storePurchases) {
-                    if (p.state == PurchaseState.PURCHASED && p.stamp == account && grant(entitlements, p.productId)) source = StateSource.STORE
+                    if (p.state == PurchaseState.PURCHASED && p.stamp == account && p.token !in refused && grant(entitlements, p.productId)) {
+                        source = StateSource.STORE
+                    }
                 }
             }
-            // Queued purchases grant their stamped account until RevenuRat refuses them.
-            for (entry in queue) if (entry.account == account) grant(entitlements, entry.productId)
+            // Queued purchases grant their stamped account until RevenuRat refuses them, for 3 days at most: Play
+            // refunds what nobody acknowledged by then, so a blocked RevenuRat host can't keep a refunded purchase.
+            for (entry in queue) if (entry.account == account && now < entry.firstSeenAt + GRACE_MS) grant(entitlements, entry.productId)
         }
         val active = entitlements.values.filter { it.active }
         return KitState(

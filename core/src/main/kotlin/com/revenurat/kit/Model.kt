@@ -120,7 +120,7 @@ data class KitState(
     val source: StateSource = StateSource.NONE,
     /** Epoch ms of the answer (or cache) the state stands on. */
     val checkedAt: Long? = null,
-    /** Product ids another account holds (last restore). */
+    /** Product ids another account holds: the last restore's, plus any `OwnedElsewhere` purchase answer since. */
     val ownedElsewhere: List<String> = emptyList(),
     /** Every active entitlement is Sandbox. Reported, never acted on. */
     val sandbox: Boolean = false,

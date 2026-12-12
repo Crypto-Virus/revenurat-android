@@ -86,6 +86,8 @@ class FakeStore : Store {
     var online = true
     var catalogOnline = true
     var nextState = PurchaseState.PURCHASED
+    /** Play consumes, but the client never hears back. */
+    var consumeAnswerLost = false
     /** Play delivering one purchase more than once. */
     var deliveries = 1
     val launches = mutableListOf<LaunchRequest>()
@@ -102,6 +104,7 @@ class FakeStore : Store {
 
     override suspend fun launch(request: LaunchRequest): StoreStatus {
         launches += request
+        if (owned.any { it.productId == request.productId && it.state == PurchaseState.PURCHASED }) return StoreStatus(StoreCode.ITEM_ALREADY_OWNED, 7)
         val purchase = buy(request.productId, request.accountId, nextState)
         repeat(deliveries) { deliver(purchase) }
         return StoreStatus(StoreCode.OK, 0)
@@ -124,7 +127,7 @@ class FakeStore : Store {
         if (i >= 0) owned[i] = owned[i].copy(acknowledged = true)
     }
 
-    override suspend fun consume(token: String) = owned.removeIf { it.token == token }.also { if (it) consumed += token }
+    override suspend fun consume(token: String) = owned.removeIf { it.token == token }.also { if (it) consumed += token } && !consumeAnswerLost
 
     override suspend fun acknowledge(token: String): Boolean {
         ack(token)
