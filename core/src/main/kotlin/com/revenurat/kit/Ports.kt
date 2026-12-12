@@ -34,8 +34,8 @@ interface KitStorage {
 
 data class StoreProduct(val id: String, val title: String, val offers: List<StoreOffer>)
 
-/** A subscription offer or base plan (offerId null), or a one-time purchase option. */
-data class StoreOffer(val offerId: String?, val token: String, val phases: List<PricePhase>)
+/** A subscription offer or base plan (offerId null), or a one-time purchase option (legacy ones have no token). */
+data class StoreOffer(val offerId: String?, val token: String?, val phases: List<PricePhase>)
 
 data class PricePhase(val displayPrice: String, val priceMicros: Long, val currency: String, val period: String?)
 
@@ -61,7 +61,7 @@ data class StoreUpdate(val status: StoreStatus, val purchases: List<StorePurchas
 
 data class LaunchRequest(
     val productId: String,
-    val offerToken: String,
+    val offerToken: String?,
     /** Stamped as `obfuscatedAccountId` (never `obfuscatedProfileId`). */
     val accountId: String?,
     /** Another active subscription of this app on this Play account: replaced WITH_TIME_PRORATION. */

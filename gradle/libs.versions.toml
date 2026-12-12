@@ -8,6 +8,7 @@ minSdk = "26"
 # Latest stable Play Billing (2026-12-08).
 billing = "9.2.1"
 datastore = "1.3.0"
+lifecycle = "2.10.0"
 serialization = "1.11.0"
 coroutines = "1.11.0"
 okhttp = "5.5.0"
@@ -16,6 +17,7 @@ junit = "4.13.2"
 [libraries]
 billing = { module = "com.android.billingclient:billing-ktx", version.ref = "billing" }
 datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
 serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }

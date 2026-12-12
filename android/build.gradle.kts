@@ -18,5 +18,6 @@ dependencies {
     api(project(":core"))
     implementation(libs.billing)
     implementation(libs.datastore.preferences)
+    implementation(libs.lifecycle.process)
     implementation(libs.coroutines.android)
 }
