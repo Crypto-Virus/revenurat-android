@@ -54,8 +54,8 @@ internal class Harness(test: TestScope) {
     val storage = MemoryStorage()
     val events = mutableListOf<Pair<String, Map<String, Any?>>>()
 
-    fun kit(verification: Verification = Verification.REVENURAT, products: List<ProductConfig> = PRODUCTS) = RevenuRatKit(
-        Config(products, "pk_test", BASE_URL, verification, analytics = { name, props -> events += name to props }),
+    fun kit(verification: Verification = Verification.REVENURAT, products: List<ProductConfig> = PRODUCTS, baseUrl: String? = BASE_URL) = RevenuRatKit(
+        Config(products, "pk_test", baseUrl, verification, analytics = { name, props -> events += name to props }),
         store, storage, scope, server,
     ) { now }
 
@@ -145,6 +145,8 @@ class FakeStore : Store {
 internal class FakeRevenuRat(private val clock: () -> Long) : HttpTransport {
     val requests = mutableListOf<Pair<HttpRequest, JsonObject?>>()
     var down = false
+    /** Thrown instead of an answer: not an IOException (OkHttp refusing to build the request). */
+    var broken: RuntimeException? = null
     /** Every subscription's `expires_at`. */
     var expires = EXPIRES
     /** Answers every receipt with this instead. */
@@ -166,6 +168,7 @@ internal class FakeRevenuRat(private val clock: () -> Long) : HttpTransport {
         val body = request.body?.let { Json.parseToJsonElement(it).jsonObject }
         requests += request to body
         if (down) throw IOException("RevenuRat is down")
+        broken?.let { throw it }
         val path = request.url.removePrefix(BASE_URL)
         val account = path.removePrefix("/v1/subscribers/").substringBefore('/')
         return when {

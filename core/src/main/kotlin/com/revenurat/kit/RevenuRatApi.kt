@@ -5,6 +5,7 @@ import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -26,7 +27,7 @@ internal data class HttpRequest(val method: String, val url: String, val headers
 
 internal data class HttpResponse(val status: Int, val body: String)
 
-/** Throws [IOException] when there is no answer (network, timeout). */
+/** Throws [IOException] when there is no answer (network, timeout); anything else it throws is treated the same. */
 internal fun interface HttpTransport {
     suspend fun send(request: HttpRequest): HttpResponse
 }
@@ -105,7 +106,9 @@ internal class RevenuRatApi(baseUrl: String, private val apiKey: String, private
         }
         val response = try {
             send("POST", "/v1/receipts", body)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             return Submission.Retry(if (e is InterruptedIOException) "timeout" else "network")
         }
         val code = runCatching { WIRE.decodeFromString<ErrorBody>(response.body).code }.getOrNull()
@@ -137,7 +140,9 @@ internal class RevenuRatApi(baseUrl: String, private val apiKey: String, private
     private suspend fun answer(method: String, path: String, body: JsonObject?): Answer? =
         try {
             send(method, path, body).takeIf { it.status == 200 }?.let(::decode)
-        } catch (_: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             null
         }
 

@@ -401,4 +401,35 @@ class ConformanceTest {
         advanceUntilIdle()
         assertEquals(Status.INACTIVE, relaunched.state.value.status)
     }
+
+    /** A baseUrl no request can use fails at configure, like a missing pk_ key, not in the first background request. */
+    @Test
+    fun aBlankOrSchemelessBaseUrlFailsAtConfigure() = runTest {
+        val h = Harness(this)
+        for (url in listOf(null, "", "  ", "revenurat.test", "ftp://revenurat.test")) {
+            assertFailsWith<IllegalArgumentException>("$url") { h.kit(baseUrl = url) }
+        }
+    }
+
+    /** A request failing with anything but an IOException is RevenuRat unreachable: queued and retried, never a crash. */
+    @Test
+    fun aRequestThatThrowsIsUnreachableAndNeverCrashesTheApp() = runTest {
+        val h = Harness(this)
+        h.server.broken = IllegalArgumentException("Expected URL scheme 'http' or 'https'")
+        val kit = h.kit()
+        kit.setAccount(A) // the launch restore
+        advanceUntilIdle()
+        assertEquals(PurchaseResult.Queued, kit.purchase(LIFETIME))
+        h.store.deliver(h.store.buy(GEMS, stamp = A)) // the listener's flush
+        advanceUntilIdle()
+        assertEquals(Status.ACTIVE, kit.state.value.status, "provisional grant")
+        assertEquals(2, h.store.owned.size)
+
+        h.server.broken = null
+        kit.onForeground()
+        advanceUntilIdle()
+        assertEquals("[]", h.queue)
+        assertEquals(StateSource.REVENURAT, kit.state.value.source)
+        assertEquals(Status.ACTIVE, kit.state.value.status)
+    }
 }

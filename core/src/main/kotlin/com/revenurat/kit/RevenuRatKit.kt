@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val QUEUE = "revenurat.queue"
 private const val CACHE = "revenurat.cache"
@@ -77,8 +78,10 @@ class RevenuRatKit internal constructor(
 
     private val api: RevenuRatApi? = when (config.verification) {
         Verification.REVENURAT -> {
-            require(config.apiKey?.startsWith("pk_") == true && config.baseUrl != null) { "RevenuRat mode needs a pk_ apiKey and a baseUrl" }
-            RevenuRatApi(config.baseUrl, config.apiKey, http)
+            // Checked here, like the key: a URL no request can use (blank, no scheme) would fail every request later.
+            val url = config.baseUrl?.toHttpUrlOrNull()
+            require(config.apiKey?.startsWith("pk_") == true && url != null) { "RevenuRat mode needs a pk_ apiKey and an http(s) baseUrl" }
+            RevenuRatApi(url.toString(), config.apiKey, http)
         }
         Verification.NONE -> {
             require(config.products.none { it.type == ProductType.CONSUMABLE }) { "consumables need RevenuRat and a recoverable account (D4)" }

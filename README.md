@@ -23,7 +23,7 @@ import com.revenurat.kit.android.RevenuRat
 
 RevenuRat.configure(this, Config(
     apiKey = "pk_…",                      // public key; secret keys are refused
-    baseUrl = BuildConfig.REVENURAT_URL,
+    baseUrl = BuildConfig.REVENURAT_URL,  // http(s); a blank key or URL throws: skip configure when either is unset
     products = listOf(ProductConfig("pro_yearly", ProductType.AUTO_RENEWABLE,
         entitlements = listOf("pro"),     // RevenuRat's name, for the kit's provisional grants
         fallbackPrice = FallbackPrice("$29.99", 29.99, "USD"))),
