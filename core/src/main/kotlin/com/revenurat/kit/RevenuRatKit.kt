@@ -313,10 +313,16 @@ class RevenuRatKit internal constructor(
             this.waiting = null
             waiting.update.complete(update) // purchase() delivers its own transaction
         }
-        for (p in update.purchases) {
-            if (p.state == PurchaseState.PURCHASED && p.productId in products && p.productId != waiting?.productId) deliver(p, Via.LISTENER)
+        val delivered = update.purchases.filter {
+            it.state == PurchaseState.PURCHASED && it.productId in products && it.productId != waiting?.productId
         }
-        flush()
+        if (api == null) {
+            for (p in delivered) deliver(p, Via.LISTENER)
+            return
+        }
+        // Queued first, then one flush sends them with the rest (4 attempts each per flush).
+        for (p in delivered) enqueue(p)
+        flush(delivered.mapTo(HashSet()) { it.token })
     }
 
     /** Every transaction takes this path, whatever delivered it (§4.4). */
@@ -350,10 +356,11 @@ class RevenuRatKit internal constructor(
         return true
     }
 
-    private suspend fun flush() {
+    /** [fromListener]: tokens the listener just delivered (reported `via: listener`). */
+    private suspend fun flush(fromListener: Set<String> = emptySet()) {
         if (api == null) return
         started.await()
-        for (entry in queue) submit(entry.token, Via.QUEUE)
+        for (entry in queue) submit(entry.token, if (entry.token in fromListener) Via.LISTENER else Via.QUEUE)
     }
 
     /** One submission per token in flight; a second delivery joins it, so one POST and one finish. */
@@ -394,9 +401,10 @@ class RevenuRatKit internal constructor(
         return when (submission) {
             is Submission.Recorded -> {
                 val answer = submission.answer
+                // The answer first, so dropping the provisional grant can't flicker the state.
+                apply(account, seq, answer)
                 // Finish only now. Play: consume a consumable; RevenuRat acknowledged the rest server-side.
                 if (entry.type != ProductType.CONSUMABLE || store?.consume(token) == true) remove(token)
-                apply(account, seq, answer)
                 report(entry.productId, token, entry.type, answer.environment, answer.purchase, entry.offer, via)
                 PurchaseResult.Purchased(answer.entitlements, answer.purchase, answer.environment)
             }
