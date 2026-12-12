@@ -58,10 +58,15 @@ stub: it never touches Play Billing and still reads the cache and RevenuRat.
 - Every purchase is stamped `setObfuscatedAccountId(accountId)` (never the profile id). `setAccount` refuses
   anything but a UUID (`IllegalArgumentException("invalid_account")`).
 - Offer: `purchase(id, offerId)` if given, else the free trial Play lists, else the discount, else the base
-  plan. Buying a subscription while another of the app's subscriptions is active on the Play account replaces
-  it (`WITH_TIME_PRORATION`), else Play bills both.
+  plan. Play lists a *developer-determined* offer to every user, so the default would give it to everybody:
+  don't create one in Play Console (the contract doesn't yet say how kits skip them).
+- Buying a subscription while another of the app's subscriptions is active on the Play account replaces it
+  (`WITH_TIME_PRORATION`), else Play bills both. If that one is stamped for another account and RevenuRat
+  doesn't show it as this account's, `purchase()` answers `OwnedElsewhere` without the sheet.
 - RevenuRat acknowledges subscriptions and non-consumables server-side; the kit consumes a consumable only
-  after RevenuRat recorded it, and never finishes a refused purchase (Play refunds it after 3 days).
+  after RevenuRat recorded it, and never finishes a refused purchase (Play refunds it after 3 days). Play
+  lists a refused purchase until then: the kit remembers it and never queues or grants it again.
+- A queued purchase grants for 3 days at most: Play refunds what nobody acknowledged by then.
 - The purchase result comes from Play's `PurchasesUpdatedListener`, which always reports the sheet's outcome,
   so there is no 30 s timer (the user may take longer on the sheet).
 - `purchase()` needs a resumed Activity (tracked for you); none → `Failed(UNKNOWN, storeCode = "5")`.
