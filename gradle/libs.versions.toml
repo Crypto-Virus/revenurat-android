@@ -3,8 +3,8 @@
 agp = "9.4.1"
 kotlin = "2.4.21"
 compileSdk = "37"
-# java.time (ISO expiry dates) needs 26; Play Billing 9 needs 23.
-minSdk = "26"
+# Play Billing 9 needs 23, DataStore 24. No java.time (26): ISO dates go through kotlin.time.
+minSdk = "24"
 # Latest stable Play Billing (2026-12-08).
 billing = "9.2.1"
 datastore = "1.3.0"

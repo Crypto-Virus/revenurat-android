@@ -1,5 +1,6 @@
 package com.revenurat.kit
 
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -264,6 +265,41 @@ class ConformanceTest {
         advanceUntilIdle()
         assertEquals(Status.INACTIVE, refunded.state.value.status)
         assertTrue(h.queue!!.contains(LIFETIME), "the entry itself is never dropped")
+    }
+
+    /** §7's offline end read from RevenuRat's ISO dates, offset included. */
+    @Test
+    fun offlineGraceEndsThreeDaysAfterAZuluOrOffsetExpiry() = runTest {
+        val cases = listOf(
+            "2026-12-22T00:00:00.000Z" to T0 + 13 * DAY, // RevenuRat's own form (toISOString)
+            "2026-12-22T00:00:00+02:00" to T0 + 13 * DAY - 2 * 3_600_000L,
+        )
+        for ((expires, end) in cases) {
+            val h = Harness(this)
+            h.server.expires = expires
+            h.server.record("paid", A, MONTHLY)
+            h.kit().setAccount(A)
+            advanceUntilIdle()
+
+            h.server.down = true
+            h.now = end - 1
+            val kit = h.kit()
+            kit.setAccount(A)
+            advanceUntilIdle()
+            assertEquals(Status.ACTIVE, kit.state.value.status, expires)
+            h.now = end
+            kit.onForeground()
+            advanceUntilIdle()
+            assertEquals(Status.INACTIVE, kit.state.value.status, expires)
+        }
+    }
+
+    /** minSdk is 24 and java.time needs 26: there it throws, and an unread expiry would keep a lapsed grant forever. */
+    @Test
+    fun theCoreNeverTouchesJavaTime() {
+        val classes = File(RevenuRatKit::class.java.protectionDomain.codeSource.location.toURI()).walk().filter { it.extension == "class" }.toList()
+        assertTrue(classes.any { it.name == "RevenuRatKit.class" }, "the core's compiled classes")
+        assertEquals(emptyList(), classes.filter { "java/time/" in it.readText(Charsets.ISO_8859_1) }.map { it.name })
     }
 
     /** §9: Play lists a refused purchase unacknowledged until its refund; no launch queues, sends or grants it again. */

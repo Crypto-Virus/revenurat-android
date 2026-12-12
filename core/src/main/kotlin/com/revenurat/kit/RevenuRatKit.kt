@@ -1,6 +1,6 @@
 package com.revenurat.kit
 
-import java.time.OffsetDateTime
+import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -727,9 +727,12 @@ class RevenuRatKit internal constructor(
     // endregion
 }
 
-/** Offline, an entitlement ends at `expiresAt + 3 days`: renewals land late and the phone may be offline. */
+/**
+ * Offline, an entitlement ends at `expiresAt + 3 days`: renewals land late and the phone may be offline.
+ * The stdlib's parser, not java.time: that needs API 26 and the kit runs on 24.
+ */
 private fun Entitlement.withinGrace(now: Long): Boolean {
     val expires = expiresAt ?: return true
-    val at = runCatching { OffsetDateTime.parse(expires).toInstant().toEpochMilli() }.getOrNull() ?: return true
+    val at = Instant.parseOrNull(expires)?.toEpochMilliseconds() ?: return true
     return now < at + GRACE_MS
 }

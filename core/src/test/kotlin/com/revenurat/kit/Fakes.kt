@@ -145,6 +145,8 @@ class FakeStore : Store {
 internal class FakeRevenuRat(private val clock: () -> Long) : HttpTransport {
     val requests = mutableListOf<Pair<HttpRequest, JsonObject?>>()
     var down = false
+    /** Every subscription's `expires_at`. */
+    var expires = EXPIRES
     /** Answers every receipt with this instead. */
     var receiptAnswer: HttpResponse? = null
     var onRecorded: (token: String, productId: String) -> Unit = { _, _ -> }
@@ -215,7 +217,7 @@ internal class FakeRevenuRat(private val clock: () -> Long) : HttpTransport {
                 owners.values.filter { (owner, productId) -> owner == account && productId != GEMS }.forEach { (_, productId) ->
                     putJsonObject("pro") {
                         put("active", true)
-                        put("expires_at", if (productId == LIFETIME) JsonNull else JsonPrimitive(EXPIRES))
+                        put("expires_at", if (productId == LIFETIME) JsonNull else JsonPrimitive(expires))
                         put("product_id", productId)
                         put("store", "play_store")
                         put("environment", "Production")

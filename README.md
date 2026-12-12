@@ -1,6 +1,6 @@
 # RevenuRat Android kit
 
-Google Play purchases for Kotlin apps (minSdk 26), verified by **RevenuRat**, the owner's own purchase backend (not
+Google Play purchases for Kotlin apps (minSdk 24), verified by **RevenuRat**, the owner's own purchase backend (not
 RevenueCat). Behaviour: [`docs/kit-contract.md`](../revenuerat/docs/kit-contract.md) in the RevenuRat repo, which wins
 over this README.
 
