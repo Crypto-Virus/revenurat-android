@@ -2,6 +2,9 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
+// Apps include this build (includeBuild) and depend on "com.revenurat.kit:android".
+group = "com.revenurat.kit"
+
 android {
     namespace = "com.revenurat.kit.android"
     compileSdk = libs.versions.compileSdk.get().toInt()
